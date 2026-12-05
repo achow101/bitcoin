@@ -29,7 +29,7 @@ BerkeleyRODatabase& LegacyWallet::GetBDBRODatabase() const
 
 DBErrors LegacyWallet::ReorderTransactions()
 {
-    LOCK(cs_wallet);
+    LOCK(cs_legacy_wallet);
 
     // Old wallets didn't have any defined order for transactions
     // Probably a bad idea to change the output of this
@@ -44,7 +44,7 @@ DBErrors LegacyWallet::ReorderTransactions()
         txByTime.insert(std::make_pair(wtx->nTimeReceived, wtx));
     }
 
-    nOrderPosNext = 0;
+    int64_t nOrderPosNext = 0;
     std::vector<int64_t> nOrderPosOffsets;
     for (TxItems::iterator it = txByTime.begin(); it != txByTime.end(); ++it)
     {
@@ -76,52 +76,110 @@ DBErrors LegacyWallet::ReorderTransactions()
 
 LegacyDataSPKM* LegacyWallet::GetLegacyDataSPKM() const
 {
-    if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
-        return nullptr;
-    }
-    auto it = m_internal_spk_managers.find(OutputType::LEGACY);
-    if (it == m_internal_spk_managers.end()) return nullptr;
-    return dynamic_cast<LegacyDataSPKM*>(it->second);
+    return m_legacy_spkm.get();
 }
 
 LegacyDataSPKM* LegacyWallet::GetOrCreateLegacyDataSPKM()
 {
-    SetupLegacyDataSPKM();
+    if (!m_legacy_spkm) {
+        m_legacy_spkm = std::make_unique<LegacyDataSPKM>(*this);
+    }
     return GetLegacyDataSPKM();
 }
 
-void LegacyWallet::SetupLegacyDataSPKM()
+bool LegacyWallet::IsWalletFlagSet(uint64_t flag) const
 {
-    if (!m_internal_spk_managers.empty() || !m_external_spk_managers.empty() || !m_spk_managers.empty() || IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
-        return;
-    }
+    return (m_wallet_flags & flag);
+}
 
-    Assert(GetDatabase().Format() == "bdb_ro" || GetDatabase().Format() == "sqlite-mock");
-    std::unique_ptr<ScriptPubKeyMan> spk_manager = std::make_unique<LegacyDataSPKM>(*this);
-
-    for (const auto& type : LEGACY_OUTPUT_TYPES) {
-        m_internal_spk_managers[type] = spk_manager.get();
-        m_external_spk_managers[type] = spk_manager.get();
+bool LegacyWallet::LoadWalletFlags(uint64_t flags)
+{
+    LOCK(cs_legacy_wallet);
+    if (((flags & KNOWN_WALLET_FLAGS) >> 32) ^ (flags >> 32)) {
+        // contains unknown non-tolerable wallet flags
+        return false;
     }
-    uint256 id = spk_manager->GetID();
-    AddScriptPubKeyMan(id, std::move(spk_manager));
+    m_wallet_flags = flags;
+
+    return true;
+}
+
+void LegacyWallet::LoadAddressPreviouslySpent(const CTxDestination& dest)
+{
+    m_address_book[dest].previously_spent = true;
+}
+
+void LegacyWallet::LoadAddressReceiveRequest(const CTxDestination& dest, const std::string& id, const std::string& request)
+{
+    m_address_book[dest].receive_requests[id] = request;
+}
+
+bool LegacyWallet::LoadToWallet(CWalletTx&& wtx_in)
+{
+    const auto& ins = mapWallet.emplace(wtx_in.GetHash(), std::move(wtx_in));
+    CWalletTx& wtx = ins.first->second;
+    if (!ins.second) {
+        return false;
+    }
+    wtx.m_it_wtxOrdered = wtxOrdered.insert(std::make_pair(wtx.nOrderPos, &wtx));
+    return true;
+}
+
+util::Expected<void, WalletError> LegacyWallet::Unlock(const SecureString& strWalletPassphrase)
+{
+    CKeyingMaterial plain_master_key;
+
+    {
+        LOCK(cs_legacy_wallet);
+        for (const auto& [_, master_key] : mapMasterKeys)
+        {
+            if (!DecryptMasterKey(strWalletPassphrase, master_key, plain_master_key)) {
+                continue; // try another master key
+            }
+            if (m_legacy_spkm && m_legacy_spkm->CheckDecryptionKey(plain_master_key)) {
+                m_encryption_key = plain_master_key;
+                return {};
+            }
+        }
+    }
+    return UnlockPassphraseError(strWalletPassphrase);
+}
+
+bool LegacyWallet::HasEncryptionKeys() const
+{
+    return !mapMasterKeys.empty();
+}
+
+bool LegacyWallet::WithEncryptionKey(std::function<bool (const CKeyingMaterial&)> cb) const
+{
+    LOCK(cs_legacy_wallet);
+    return cb(m_encryption_key);
+}
+
+bool LegacyWallet::IsLocked() const
+{
+    if (!HasEncryptionKeys()) {
+        return false;
+    }
+    LOCK(cs_legacy_wallet);
+    return m_encryption_key.empty();
 }
 
 // Returns wallet prefix for migration.
 // Used to name the backup file and newly created wallets.
 // E.g. a watch-only wallet is named "<prefix>_watchonly".
-static std::string MigrationPrefixName(CWallet& wallet)
+static std::string MigrationPrefixName(LegacyWallet& wallet)
 {
-    const std::string& name{wallet.GetName()};
+    const std::string& name{wallet.m_name};
     return name.empty() ? "default_wallet" : name;
 }
 
 // Returns prefix for files created in the wallets directory during migration:
 // the backup file and the temporary database. Unlike MigrationPrefixName(),
 // this is a single path component, because the wallet name can be a path.
-static std::string MigrationFilePrefix(CWallet& wallet)
+static std::string MigrationFilePrefix(LegacyWallet& wallet)
 {
-    const std::string& name{wallet.GetName()};
+    const std::string& name{wallet.m_name};
     if (name.empty()) return MigrationPrefixName(wallet);
     // fs::weakly_canonical resolves relative specifiers and removes trailing slashes.
     const fs::path legacy_wallet_path{fs::weakly_canonical(GetWalletDir() / fs::PathFromString(name))};
@@ -161,12 +219,11 @@ static bool CopyMigrationRecords(BerkeleyRODatabase& legacy_db, WalletDatabase& 
 
 std::optional<MigrationData> LegacyWallet::GetDescriptorsForLegacy(bilingual_str& error) const
 {
-    AssertLockHeld(cs_wallet);
+    AssertLockHeld(cs_legacy_wallet);
 
     LegacyDataSPKM* legacy_spkm = GetLegacyDataSPKM();
     if (!legacy_spkm) {
-        // This wallet should be empty and there's nothing to do here.
-        Assume(GetAllScriptPubKeyMans().empty());
+        // This wallet is empty and there's nothing to do here.
         return MigrationData{};
     }
 
@@ -180,7 +237,7 @@ std::optional<MigrationData> LegacyWallet::GetDescriptorsForLegacy(bilingual_str
 
 util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, MigrationData& data)
 {
-    AssertLockHeld(legacy_wallet.cs_wallet);
+    AssertLockHeld(legacy_wallet.cs_legacy_wallet);
 
     LegacyDataSPKM* legacy_spkm = legacy_wallet.GetLegacyDataSPKM();
 
@@ -298,9 +355,9 @@ util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, Migrati
     return {}; // all good
 }
 
-util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& context, MigrationResult& res, const bool load_on_startup, const SecureString& passphrase) EXCLUSIVE_LOCKS_REQUIRED(legacy_wallet.cs_wallet)
+util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& context, MigrationResult& res, const bool load_on_startup, const SecureString& passphrase) EXCLUSIVE_LOCKS_REQUIRED(legacy_wallet.cs_legacy_wallet)
 {
-    AssertLockHeld(legacy_wallet.cs_wallet);
+    AssertLockHeld(legacy_wallet.cs_legacy_wallet);
 
     // Get all of the descriptors from the legacy wallet
     bilingual_str error;
@@ -339,7 +396,7 @@ util::Result<void> DoMigration(LegacyWallet& legacy_wallet, WalletContext& conte
 
     // Create the main migrated wallet only if there are private keys to migrate, or if the migrated wallet is supposed to be empty
     if (!data->descs.empty() || (data->descs.empty() && data->watch_descs.empty() && data->solvable_descs.empty())) {
-        auto migrated_wallet = fn_create_wallet(legacy_wallet.GetName(), 0, {});
+        auto migrated_wallet = fn_create_wallet(legacy_wallet.m_name, 0, {});
         if (!migrated_wallet.has_value()) return util::Error{util::ErrorString(migrated_wallet)};
         data->migrated_wallet = std::move(*migrated_wallet);
         res.wallet = data->migrated_wallet;
@@ -456,7 +513,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
 
     fs::path backup_filename = fs::PathFromString(strprintf("%s_%d.legacy.bak", backup_prefix, GetTime()));
     fs::path backup_path = fsbridge::AbsPathJoin(GetWalletDir(), backup_filename);
-    if (!local_wallet->BackupWallet(fs::PathToString(backup_path))) {
+    if (!local_wallet->GetDatabase().Backup(fs::PathToString(backup_path))) {
         return util::Error{_("Error: Unable to make a backup of your wallet")};
     }
     res.backup_path = backup_path;
@@ -473,7 +530,7 @@ util::Result<MigrationResult> MigrateLegacyToDescriptor(const std::string& walle
     legacy_paths.emplace_back(legacy_paths.front().parent_path());
 
     try {
-        LOCK(local_wallet->cs_wallet);
+        LOCK(local_wallet->cs_legacy_wallet);
         auto migrate_res = DoMigration(*local_wallet, context, res, load_wallet, passphrase);
         if (!migrate_res) {
             error = util::ErrorString(migrate_res);
