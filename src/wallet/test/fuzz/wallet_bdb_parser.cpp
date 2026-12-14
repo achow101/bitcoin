@@ -11,7 +11,6 @@
 #include <util/time.h>
 #include <util/translation.h>
 #include <wallet/db.h>
-#include <wallet/dump.h>
 #include <wallet/legacy/bdbro.h>
 
 #include <fstream>
