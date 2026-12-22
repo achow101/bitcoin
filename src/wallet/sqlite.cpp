@@ -88,6 +88,14 @@ private:
         }
         return {};
     }
+    util::Result<void> BindNull(int index) override
+    {
+        int res = sqlite3_bind_null(m_stmt, index);
+        if (res != SQLITE_OK) {
+            return util::Error{Untranslated(sqlite3_errstr(res))};
+        }
+        return {};
+    }
 
     bool ColumnIsNull(int col) override
     {

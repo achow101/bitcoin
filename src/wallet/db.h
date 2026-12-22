@@ -47,12 +47,16 @@ concept ColumnSpanBlob = requires(T a, std::span<const std::byte> s)
     T(s);
 };
 
+struct bind_null_type {};
+inline constexpr bind_null_type bind_null {};
+
 class SQLStatement
 {
 private:
     virtual util::Result<void> BindInt(int index, int64_t data) = 0;
     virtual util::Result<void> BindString(int index, std::string_view data) = 0;
     virtual util::Result<void> BindByteSpan(int index, std::span<const std::byte> data) = 0;
+    virtual util::Result<void> BindNull(int index) = 0;
 
     virtual bool ColumnIsNull(int col) = 0;
     virtual int64_t ColumnInt(int col) = 0;
@@ -87,6 +91,10 @@ public:
             if (!ret) error = util::ErrorString(ret).original;
         } else if constexpr (std::integral<T> ) {
             auto ret = BindInt(index, data);
+            ok = ret.has_value();
+            if (!ret) error = util::ErrorString(ret).original;
+        } else if constexpr (std::is_same_v<T, bind_null_type>) {
+            auto ret = BindNull(index);
             ok = ret.has_value();
             if (!ret) error = util::ErrorString(ret).original;
         } else {
