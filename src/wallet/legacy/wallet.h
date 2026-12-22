@@ -176,7 +176,7 @@ public:
 
     const std::string m_name;
     std::unordered_map<Txid, CWalletTx, SaltedTxidHasher> mapWallet GUARDED_BY(cs_legacy_wallet);
-    std::multimap<int64_t, CWalletTx*> wtxOrdered;
+    std::multimap<std::pair<uint32_t, uint64_t>, CWalletTx*> wtxOrdered;
     std::map<CTxDestination, CAddressBookData> m_address_book GUARDED_BY(cs_legacy_wallet);
     std::map<unsigned int, CMasterKey> mapMasterKeys;
 

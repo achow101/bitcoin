@@ -936,7 +936,7 @@ bool LegacyWallet::LoadToWallet(CWalletTx&& wtx_in)
     if (!ins.second) {
         return false;
     }
-    wtxOrdered.insert(std::make_pair(wtx.m_insert_order, &wtx));
+    wtxOrdered.insert(std::make_pair(std::make_pair(0, wtx.m_insert_order), &wtx));
     return true;
 }
 

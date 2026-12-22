@@ -473,7 +473,7 @@ public:
      * interested in, including received and sent transactions. */
     std::unordered_map<Txid, CWalletTx, SaltedTxidHasher> mapWallet GUARDED_BY(cs_wallet);
 
-    typedef std::multimap<int64_t, CWalletTx*> TxItems;
+    typedef std::multimap<std::pair<uint32_t, uint64_t>, CWalletTx*> TxItems;
     TxItems wtxOrdered;
 
     uint64_t nOrderPosNext GUARDED_BY(cs_wallet) = 0;

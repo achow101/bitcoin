@@ -439,7 +439,8 @@ private:
 struct WalletTxOrderComparator {
     bool operator()(const CWalletTx* a, const CWalletTx* b) const
     {
-        return a->m_insert_order < b->m_insert_order;
+        Assert(a->m_order.has_value() && b->m_order.has_value());
+        return *a->m_order < *b->m_order;
     }
 };
 
