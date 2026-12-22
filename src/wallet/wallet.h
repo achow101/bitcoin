@@ -394,6 +394,8 @@ private:
     //! Cache of descriptor ScriptPubKeys used for IsMine. Maps ScriptPubKey to set of spkms
     std::unordered_map<CScript, std::vector<ScriptPubKeyMan*>, SaltedSipHasher> m_cached_spks;
 
+    //! Features of the last client to open this wallet
+    std::optional<uint64_t> m_last_opened_features GUARDED_BY(cs_wallet);
     //! Features of the last client to decrypt this wallet
     std::optional<uint64_t> m_last_decrypted_features GUARDED_BY(cs_wallet);
 
@@ -1059,6 +1061,8 @@ public:
     //! Disconnect chain notifications and wait for all notifications to be processed
     void DisconnectChainNotifications();
 
+    //! Set the features of the last client to open this wallet
+    void SetLastOpenedFeatures(uint64_t features) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Set the features of the last client to decrypt this wallet
     void SetLastDecryptedFeatures(uint64_t features) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 

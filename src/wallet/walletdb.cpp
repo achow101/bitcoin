@@ -894,6 +894,7 @@ DBErrors WalletDatastore::LoadWallet(CWallet* pwallet)
         // Features of last client to open this wallet
         if (uint64_t features; ReadKV(DBKeys::LAST_OPENED_FEATURES, features)) {
             last_client_features = features;
+            pwallet->SetLastOpenedFeatures(features);
         }
 
         // Features of last client to decrypt this wallet

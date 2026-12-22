@@ -3619,4 +3619,10 @@ void CWallet::SetLastDecryptedFeatures(uint64_t features)
     AssertLockHeld(cs_wallet);
     m_last_decrypted_features = features;
 }
+
+void CWallet::SetLastOpenedFeatures(uint64_t features)
+{
+    AssertLockHeld(cs_wallet);
+    m_last_opened_features = features;
+}
 } // namespace wallet
