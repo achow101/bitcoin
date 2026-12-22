@@ -221,7 +221,6 @@ public:
     // Cached value for whether the transaction spends any inputs known to the wallet
     mutable std::optional<bool> m_cached_from_me{std::nullopt};
     int64_t nOrderPos; //!< position in ordered transaction list
-    std::multimap<int64_t, CWalletTx*>::const_iterator m_it_wtxOrdered;
 
     // Canonical position of this transaction, composed of the height of the block in the main chain
     // confirming this transaction, and the index of the transaction within that block.
