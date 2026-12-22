@@ -974,6 +974,10 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const TxState& state, const 
         }
     }
 
+    if (wtx.isConfirmed()) {
+        m_max_tx_time = std::max(m_max_tx_time, static_cast<int64_t>(wtx.nTimeSmart));
+    }
+
     // Mark inactive coinbase transactions and their descendants as abandoned
     if (wtx.IsCoinBase() && wtx.isInactive()) {
         std::vector<CWalletTx*> txs{&wtx};
@@ -2879,6 +2883,9 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
     // Do this in reverse order to ensure that any abandoning will work recursively
     for (auto& [_, wtx] : std::ranges::reverse_view(walletInstance->wtxOrdered)) {
         wtx->updateState(chain);
+        if (wtx->isConfirmed()) {
+            walletInstance->m_max_tx_time = std::max(walletInstance->m_max_tx_time, static_cast<int64_t>(wtx->nTimeSmart));
+        }
         // After updating the state of the tx, abandon if it is a coinbase that is no longer in the active chain.
         // This could happen during an external wallet load, or if the user replaced the chain data.
         if (wtx->IsCoinBase() && wtx->isInactive()) {
