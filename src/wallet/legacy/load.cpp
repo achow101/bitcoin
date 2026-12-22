@@ -505,7 +505,7 @@ static DBErrors LoadTxRecords(LegacyWallet* pwallet, BerkeleyROBatch& batch, boo
         Txid hash;
         key >> hash;
         try {
-            CWalletTx wtx{deserialize, value, {}};
+            CWalletTx wtx{deserialize, value, {}, std::nullopt};
             if (wtx.GetHash() != hash) {
                 result = std::max(result, DBErrors::NEED_RESCAN);
             }

@@ -108,7 +108,7 @@ util::Result<void> ApplyMigrationData(const LegacyWallet& legacy_wallet, Migrati
                 const Txid& hash = wtx->GetHash();
                 DataStream wtx_ser;
                 wtx_ser << *wtx;
-                CWalletTx copy_wtx(deserialize, wtx_ser, wtx->GetTxs());
+                CWalletTx copy_wtx(deserialize, wtx_ser, wtx->GetTxs(), std::nullopt);
                 if (!wallet->LoadToWallet(std::move(copy_wtx))) {
                     return util::Error{strprintf(_("Error: Could not add tx %s to migrated wallet"), wtx->GetHash().GetHex())};
                 }

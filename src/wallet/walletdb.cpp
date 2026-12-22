@@ -760,33 +760,50 @@ static DBErrors LoadTxRecords(CWallet* pwallet, WalletDatabase& db) EXCLUSIVE_LO
     DBErrors result = DBErrors::LOAD_OK;
 
     // Load tx record
-    LoadResult tx_res = LoadRecords(pwallet, db, DBKeys::TX,
-        [&db] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
-        DBErrors result = DBErrors::LOAD_OK;
-        Txid hash;
-        key >> hash;
-        try {
-            CWalletTx wtx{deserialize, value, ReadWtxVariants(pwallet, db, hash)};
-            if (wtx.GetHash() != hash) {
-                result = std::max(result, DBErrors::NEED_RESCAN);
+    {
+        std::unique_ptr<SQLStatement> txs_stmt = db.MakeStatement("SELECT txs.txid, main.value, txs.pos_height, txs.pos_index FROM main JOIN txs ON substring(main.key, 4) = txs.txid ORDER BY txs.pos_HEIGHT ASC, txs.pos_height ASC");
+
+        DataStream tx_kv_value;
+        while (true) {
+            tx_kv_value.clear();
+
+            SQLStatement::Status status = txs_stmt->Step();
+            if (status == SQLStatement::Status::DONE) {
+                break;
+            } else if (status == SQLStatement::Status::FAIL) {
+                pwallet->WalletLogPrintf("Error reading next 'tx' record for wallet database");
+                result = DBErrors::CORRUPT;
+                break;
             }
 
-            if (!Assume(wtx.nOrderPos >= 0)) {
-                err = "Error: Transaction missing nOrderPos";
-                return DBErrors::CORRUPT;
+            Txid txid = *txs_stmt->Column<Txid>(0);
+            tx_kv_value.write(*txs_stmt->Column<std::span<const std::byte>>(1));
+            std::optional<uint32_t> pos_height = txs_stmt->Column<uint32_t>(2);
+            std::optional<uint64_t> pos_index = txs_stmt->Column<int64_t>(3);
+
+            std::optional<std::pair<uint32_t, uint64_t>> pos;
+            if (pos_height.has_value() && pos_index.has_value()) {
+                pos.emplace(*pos_height, *pos_index);
+            } else if (!Assume(!pos_height.has_value() && !pos_index.has_value())) {
+                pwallet->WalletLogPrintf("Error: Corrupt transaction found, unexpected missing order");
+                result = DBErrors::CORRUPT;
+                break;
             }
 
-            if (!pwallet->LoadToWallet(std::move(wtx))) {
-                err = "Error: Corrupt transaction found. This can be fixed by removing transactions from wallet and rescanning.";
-                return DBErrors::CORRUPT;
+            try {
+                CWalletTx wtx{deserialize, tx_kv_value, ReadWtxVariants(pwallet, db, txid), pos};
+                if (!pwallet->LoadToWallet(std::move(wtx))) {
+                    pwallet->WalletLogPrintf("Error: Corrupt transaction found. This can be fixed by removing transactions from wallet and rescanning.");
+                    result = DBErrors::CORRUPT;
+                    break;
+                }
+            } catch (const std::exception& e) {
+                pwallet->WalletLogPrintf("Error: Corrupt tx record found: %s" ,e.what());
+                    result = DBErrors::CORRUPT;
+                    break;
             }
-        } catch (const std::exception& e) {
-            err = strprintf("Error: Corrupt tx record found: %s" ,e.what());
-            return DBErrors::CORRUPT;
         }
-        return result;
-    });
-    result = std::max(result, tx_res.m_result);
+    }
 
     // Load locked utxo record
     LoadResult locked_utxo_res = LoadRecords(pwallet, db, DBKeys::LOCKED_UTXO,

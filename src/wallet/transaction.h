@@ -253,7 +253,9 @@ public:
     }
 
     template <typename Stream>
-    CWalletTx(deserialize_type, Stream& s, const std::map<Wtxid, CTransactionRef>& variants) : m_state(TxStateInactive{})
+    CWalletTx(deserialize_type, Stream& s, const std::map<Wtxid, CTransactionRef>& variants, std::optional<std::pair<uint32_t, int64_t>> order)
+        : m_order(order),
+        m_state(TxStateInactive{})
     {
         Unserialize(s);
         const Txid& canonical_txid = GetHash();
