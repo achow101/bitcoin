@@ -223,6 +223,14 @@ public:
     int64_t nOrderPos; //!< position in ordered transaction list
     std::multimap<int64_t, CWalletTx*>::const_iterator m_it_wtxOrdered;
 
+    // Canonical position of this transaction, composed of the height of the block in the main chain
+    // confirming this transaction, and the index of the transaction within that block.
+    // This may be stale if the block that confirmed this transaction was reorged, and the transaction
+    // was never included in another block.
+    // Unconfirmed transactions use a height of MAX_INT, and index of the nOrderPosNext monotonic
+    // counter value at the time of the wallet learning of the the transaction.
+    std::optional<std::pair<uint32_t, uint64_t>> m_order;
+
     // memory only
     enum AmountType { DEBIT, CREDIT, AMOUNTTYPE_ENUM_ELEMENTS };
     mutable CachableAmount m_amounts[AMOUNTTYPE_ENUM_ELEMENTS];
@@ -354,7 +362,7 @@ public:
     // If the given transaction has a different wtxid, the transaction is stored if it has not been seen before.
     // The canonical wtxid is also updated. The tx that is confirmed becomes canonical. For unconfirmed txs,
     // those with witnesses are preferred, followed by least weight.
-    bool Update(CTransactionRef tx, const TxState& new_state, WalletDatastore& datastore, bool metadata_changed);
+    bool Update(CTransactionRef tx, const TxState& new_state, WalletDatastore& datastore, bool metadata_changed, uint64_t next_order_pos);
 
     //! make sure balances are recalculated
     void MarkDirty()

@@ -52,7 +52,7 @@ void CWalletTx::updateState(interfaces::Chain& chain)
     if (!isConfirmed()) RecomputeCanonical();
 }
 
-bool CWalletTx::Update(CTransactionRef new_tx, const TxState& new_state, WalletDatastore& datastore, bool metadata_changed)
+bool CWalletTx::Update(CTransactionRef new_tx, const TxState& new_state, WalletDatastore& datastore, bool metadata_changed, uint64_t next_order_pos)
 {
     Assert(new_tx);
     if (!Assume(GetHash() == new_tx->GetHash())) {
@@ -70,6 +70,7 @@ bool CWalletTx::Update(CTransactionRef new_tx, const TxState& new_state, WalletD
         m_state = new_state;
         if (state<TxStateConfirmed>()) {
             m_canonical_wtxid = wtxid;
+            m_order.emplace(state<TxStateConfirmed>()->confirmed_block_height, state<TxStateConfirmed>()->position_in_block);
         }
         metadata_changed = true;
     } else {
@@ -84,6 +85,11 @@ bool CWalletTx::Update(CTransactionRef new_tx, const TxState& new_state, WalletD
         if (m_canonical_wtxid != prev_canonical) {
             metadata_changed = true;
         }
+    }
+
+    // For unconfirmed tranasctions, always update the position
+    if (isUnconfirmed()) {
+        m_order.emplace(std::numeric_limits<uint32_t>::max(), next_order_pos);
     }
 
     if (metadata_changed) {

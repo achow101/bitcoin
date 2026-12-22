@@ -944,12 +944,20 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const TxState& state, const 
     CWalletTx& wtx = (*ret.first).second;
     bool fInsertedNew = ret.second;
     bool fUpdated = update_wtx && update_wtx(wtx, fInsertedNew);
+
+    std::optional<int64_t> pos = IncOrderPosNext();
+    if (!pos) {
+        return nullptr;
+    }
+
     if (fInsertedNew) {
-        wtx.nTimeReceived = GetTime();
-        std::optional<int64_t> pos = IncOrderPosNext();
-        if (!pos) {
-            return nullptr;
+        if (wtx.isUnconfirmed()) {
+            wtx.m_order.emplace(std::numeric_limits<uint32_t>::max(), *pos);
+        } else if (wtx.isConfirmed()) {
+            wtx.m_order.emplace(wtx.state<TxStateConfirmed>()->confirmed_block_height, wtx.state<TxStateConfirmed>()->position_in_block);
         }
+
+        wtx.nTimeReceived = GetTime();
         wtx.nOrderPos = *pos;
         wtx.m_it_wtxOrdered = wtxOrdered.insert(std::make_pair(wtx.nOrderPos, &wtx));
         wtx.nTimeSmart = ComputeTimeSmart(wtx, rescanning_old_block);
@@ -967,7 +975,7 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const TxState& state, const 
     if (!fInsertedNew)
     {
         try {
-            fUpdated |= wtx.Update(tx, state, GetDatastore(), fUpdated);
+            fUpdated |= wtx.Update(tx, state, GetDatastore(), fUpdated, *pos);
         } catch (const std::ios_base::failure& e) {
             WalletLogPrintf("Error: Unable to write tx update, %s", e.what());
             return nullptr;
