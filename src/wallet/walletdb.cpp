@@ -239,7 +239,7 @@ bool WalletDatastore::ReadBestBlock(CBlockLocator& locator)
     return ReadKV(DBKeys::BESTBLOCK_NOMERKLE, locator);
 }
 
-bool WalletDatastore::WriteOrderPosNext(int64_t nOrderPosNext)
+bool WalletDatastore::WriteOrderPosNext(uint64_t nOrderPosNext)
 {
     return WriteKV(DBKeys::ORDERPOSNEXT, nOrderPosNext);
 }

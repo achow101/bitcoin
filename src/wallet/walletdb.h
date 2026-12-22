@@ -197,7 +197,7 @@ public:
     // Returns true if wallet stores encryption keys
     bool IsEncrypted();
 
-    [[nodiscard]] bool WriteOrderPosNext(int64_t nOrderPosNext);
+    [[nodiscard]] bool WriteOrderPosNext(uint64_t nOrderPosNext);
 
     [[nodiscard]] bool WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const CPrivKey& privkey);
     [[nodiscard]] bool WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const std::vector<unsigned char>& secret);

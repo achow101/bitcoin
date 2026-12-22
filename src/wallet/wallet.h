@@ -474,7 +474,7 @@ public:
     typedef std::multimap<int64_t, CWalletTx*> TxItems;
     TxItems wtxOrdered;
 
-    int64_t nOrderPosNext GUARDED_BY(cs_wallet) = 0;
+    uint64_t nOrderPosNext GUARDED_BY(cs_wallet) = 0;
 
     int64_t m_max_tx_time GUARDED_BY(cs_wallet) = 0;
 
