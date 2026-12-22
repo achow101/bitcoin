@@ -82,7 +82,14 @@ WalletDatastore::WalletDatastore(std::unique_ptr<WalletDatabase> database) :
     if (!m_database->HasTable("main")) {
         std::unique_ptr<SQLStatement> make_table_stmt = m_database->MakeStatement("CREATE TABLE main(key BLOB PRIMARY KEY NOT NULL, value BLOB NOT NULL)");
         if (make_table_stmt->Step() != SQLStatement::Status::DONE) {
-            throw std::runtime_error(strprintf("WalletDatabase: Failed to create new database: %s", make_table_stmt->GetLastErrorMessage()));
+            throw std::runtime_error(strprintf("WalletDatabase: Failed to create new key-value database: %s", make_table_stmt->GetLastErrorMessage()));
+        }
+    }
+    // Make a table for tx metadata outside of the tx record
+    if (!m_database->HasTable("txs")) {
+        std::unique_ptr<SQLStatement> make_table_stmt = m_database->MakeStatement("CREATE TABLE txs(txid BLOB PRIMARY KEY NOT NULL, pos_height INTEGER, pos_index INTEGER)");
+        if (make_table_stmt->Step() != SQLStatement::Status::DONE) {
+            throw std::runtime_error(strprintf("WalletDatabase: Failed to create new txs database: %s", make_table_stmt->GetLastErrorMessage()));
         }
     }
 }
@@ -199,7 +206,7 @@ bool WalletDatastore::WriteFullTx(const CWalletTx& wtx)
     for (const auto& [wtxid, tx] : wtx.GetTxs()) {
         if (!WriteWtxVariant(txid, tx)) return false;
     }
-    return WriteKV(std::make_pair(DBKeys::TX, txid), wtx);
+    return WriteTxMetadata(wtx);
 }
 
 bool WalletDatastore::WriteWtxVariant(const Txid& txid, const CTransactionRef& tx)
@@ -209,7 +216,34 @@ bool WalletDatastore::WriteWtxVariant(const Txid& txid, const CTransactionRef& t
 
 bool WalletDatastore::WriteTxMetadata(const CWalletTx& wtx)
 {
-    return WriteKV(std::make_pair(DBKeys::TX, wtx.GetHash()), wtx);
+    std::unique_ptr<SQLStatement> stmt = m_database->MakeStatement("INSERT INTO txs(txid, pos_height, pos_index) VALUES(?, ?, ?) ON CONFLICT(txid) DO UPDATE SET pos_height=excluded.pos_height, pos_index=excluded.pos_index");
+    if (!stmt->Bind(1, wtx.GetHash(), "txid")) return false;
+    if (wtx.m_order.has_value()) {
+        if (!stmt->Bind(2, wtx.m_order->first, "pos_height")) return false;
+        if (!stmt->Bind(3, wtx.m_order->second, "pos_index")) return false;
+    } else {
+        if (!stmt->Bind(2, bind_null, "pos_height")) return false;
+        if (!stmt->Bind(3, bind_null, "pos_index")) return false;
+    }
+
+    const bool own_txn{!HasActiveTxn()};
+    if (own_txn && !TxnBegin()) return false;
+
+    bool ok = true;
+    SQLStatement::Status res = stmt->Step();
+    if (res == SQLStatement::Status::DONE) {
+        if (!WriteKV(std::make_pair(DBKeys::TX, wtx.GetHash()), wtx)) {
+            ok = false;
+        }
+    } else {
+        ok = false;
+    }
+
+    if (own_txn && (!ok || !TxnCommit())) {
+        if (own_txn) (void)TxnAbort();
+        return false;
+    }
+    return true;
 }
 
 bool WalletDatastore::WriteKeyMetadata(const CKeyMetadata& meta, const CPubKey& pubkey, const bool overwrite)
