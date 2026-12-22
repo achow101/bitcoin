@@ -388,7 +388,7 @@ public:
 
     //! Update transaction state when attaching to a chain, filling in heights
     //! of conflicted and confirmed blocks
-    void updateState(interfaces::Chain& chain);
+    void updateState(interfaces::Chain& chain, bool set_order);
 
     bool isAbandoned() const { return state<TxStateInactive>() && state<TxStateInactive>()->abandoned; }
     bool isMempoolConflicted() const { return !mempool_conflicts.empty(); }

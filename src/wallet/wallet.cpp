@@ -2855,11 +2855,20 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
 
     // Update the state of every transaction now that we are connected to the chain
     // Do this in reverse order to ensure that any abandoning will work recursively
-    for (auto& [_, wtx] : std::ranges::reverse_view(walletInstance->wtxOrdered)) {
-        wtx->updateState(chain);
-        if (wtx->isConfirmed()) {
-            walletInstance->m_max_tx_time = std::max(walletInstance->m_max_tx_time, static_cast<int64_t>(wtx->nTimeSmart));
+    bool needs_order_update = !walletInstance->m_last_opened_features.has_value() || (walletInstance->m_last_opened_features.value() & LastClientFeatures::CANONICAL_TX_ORDER);
+    if (needs_order_update) {
+        walletInstance->wtxOrdered.clear();
+    }
+    for (auto& [_, wtx] : walletInstance->mapWallet) {
+        wtx.updateState(chain, needs_order_update);
+        if (wtx.isConfirmed()) {
+            walletInstance->m_max_tx_time = std::max(walletInstance->m_max_tx_time, static_cast<int64_t>(wtx.nTimeSmart));
         }
+        if (needs_order_update) {
+            wtx.m_it_wtxOrdered = walletInstance->wtxOrdered.insert(std::make_pair(*wtx.m_order, &wtx));
+        }
+    }
+    for (auto& [_, wtx] : std::ranges::reverse_view(walletInstance->wtxOrdered)) {
         // After updating the state of the tx, abandon if it is a coinbase that is no longer in the active chain.
         // This could happen during an external wallet load, or if the user replaced the chain data.
         if (wtx->IsCoinBase() && wtx->isInactive()) {

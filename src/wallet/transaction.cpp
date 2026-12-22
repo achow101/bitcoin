@@ -27,7 +27,7 @@ int64_t CWalletTx::GetTxTime() const
     return n ? n : nTimeReceived;
 }
 
-void CWalletTx::updateState(interfaces::Chain& chain)
+void CWalletTx::updateState(interfaces::Chain& chain, bool set_order)
 {
     bool active;
     auto lookup_block = [&](const uint256& hash, int& height, TxState& state) {
@@ -43,6 +43,9 @@ void CWalletTx::updateState(interfaces::Chain& chain)
     };
     if (auto* conf = state<TxStateConfirmed>()) {
         lookup_block(conf->confirmed_block_hash, conf->confirmed_block_height, m_state);
+        if (set_order) {
+            m_order.emplace(conf->confirmed_block_height, conf->position_in_block);
+        }
     } else if (auto* conf = state<TxStateBlockConflicted>()) {
         lookup_block(conf->conflicting_block_hash, conf->conflicting_block_height, m_state);
     }
