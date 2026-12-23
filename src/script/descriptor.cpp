@@ -788,6 +788,15 @@ public:
     }
 };
 
+enum class ParseScriptContext {
+    TOP,     //!< Top-level context (script goes directly in scriptPubKey)
+    P2SH,    //!< Inside sh() (script becomes P2SH redeemScript)
+    P2WPKH,  //!< Inside wpkh() (no script, pubkey only)
+    P2WSH,   //!< Inside wsh() (script becomes v0 witness script)
+    P2TR,    //!< Inside tr() (either internal key, or BIP342 script leaf)
+    MUSIG,   //!< Inside musig() (implies P2TR, cannot have nested musig())
+};
+
 /** Base class for all Descriptor implementations. */
 class DescriptorImpl : public Descriptor
 {
@@ -798,6 +807,8 @@ protected:
     const std::string m_name;
     //! Warnings (not including subdescriptors).
     std::vector<std::string> m_warnings;
+    //! The context this descriptor is within
+    const ParseScriptContext m_context;
 
     //! The sub-descriptor arguments (empty for everything but SH and WSH).
     //! In doc/descriptors.md this is referred to as SCRIPT expressions sh(SCRIPT)
@@ -821,9 +832,9 @@ protected:
     virtual std::vector<CScript> MakeScripts(const std::vector<CPubKey>& pubkeys, std::span<const CScript> scripts, FlatSigningProvider& out) const = 0;
 
 public:
-    DescriptorImpl(std::vector<std::unique_ptr<PubkeyProvider>> pubkeys, const std::string& name) : m_pubkey_args(std::move(pubkeys)), m_name(name), m_subdescriptor_args() {}
-    DescriptorImpl(std::vector<std::unique_ptr<PubkeyProvider>> pubkeys, std::unique_ptr<DescriptorImpl> script, const std::string& name) : m_pubkey_args(std::move(pubkeys)), m_name(name), m_subdescriptor_args(Vector(std::move(script))) {}
-    DescriptorImpl(std::vector<std::unique_ptr<PubkeyProvider>> pubkeys, std::vector<std::unique_ptr<DescriptorImpl>> scripts, const std::string& name) : m_pubkey_args(std::move(pubkeys)), m_name(name), m_subdescriptor_args(std::move(scripts)) {}
+    DescriptorImpl(std::vector<std::unique_ptr<PubkeyProvider>> pubkeys, const std::string& name, const ParseScriptContext& context) : m_pubkey_args(std::move(pubkeys)), m_name(name), m_context(context), m_subdescriptor_args() {}
+    DescriptorImpl(std::vector<std::unique_ptr<PubkeyProvider>> pubkeys, std::unique_ptr<DescriptorImpl> script, const std::string& name, const ParseScriptContext& context) : m_pubkey_args(std::move(pubkeys)), m_name(name), m_context(context), m_subdescriptor_args(Vector(std::move(script))) {}
+    DescriptorImpl(std::vector<std::unique_ptr<PubkeyProvider>> pubkeys, std::vector<std::unique_ptr<DescriptorImpl>> scripts, const std::string& name, const ParseScriptContext& context) : m_pubkey_args(std::move(pubkeys)), m_name(name), m_context(context), m_subdescriptor_args(std::move(scripts)) {}
 
     enum class StringType
     {
@@ -1105,7 +1116,7 @@ protected:
     std::string ToStringExtra() const override { return EncodeDestination(m_destination); }
     std::vector<CScript> MakeScripts(const std::vector<CPubKey>&, std::span<const CScript>, FlatSigningProvider&) const override { return Vector(GetScriptForDestination(m_destination)); }
 public:
-    AddressDescriptor(CTxDestination destination) : DescriptorImpl({}, "addr"), m_destination(std::move(destination)) {}
+    AddressDescriptor(CTxDestination destination, const ParseScriptContext& context) : DescriptorImpl({}, "addr", context), m_destination(std::move(destination)) {}
     bool IsSolvable() const final { return false; }
 
     std::optional<OutputType> GetOutputType() const override
@@ -1118,7 +1129,7 @@ public:
     std::optional<int64_t> ScriptSize() const override { return GetScriptForDestination(m_destination).size(); }
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<AddressDescriptor>(m_destination);
+        return std::make_unique<AddressDescriptor>(m_destination, m_context);
     }
 };
 
@@ -1130,7 +1141,7 @@ protected:
     std::string ToStringExtra() const override { return HexStr(m_script); }
     std::vector<CScript> MakeScripts(const std::vector<CPubKey>&, std::span<const CScript>, FlatSigningProvider&) const override { return Vector(m_script); }
 public:
-    RawDescriptor(CScript script) : DescriptorImpl({}, "raw"), m_script(std::move(script)) {}
+    RawDescriptor(CScript script, const ParseScriptContext& context) : DescriptorImpl({}, "raw", context), m_script(std::move(script)) {}
     bool IsSolvable() const final { return false; }
 
     std::optional<OutputType> GetOutputType() const override
@@ -1146,7 +1157,7 @@ public:
 
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<RawDescriptor>(m_script);
+        return std::make_unique<RawDescriptor>(m_script, m_context);
     }
 };
 
@@ -1159,7 +1170,7 @@ protected:
         return Vector(GetScriptForRawPubKey(keys[0]));
     }
 public:
-    PKDescriptor(std::unique_ptr<PubkeyProvider> prov) : DescriptorImpl(Vector(std::move(prov)), "pk") {}
+    PKDescriptor(std::unique_ptr<PubkeyProvider> prov, const ParseScriptContext& context) : DescriptorImpl(Vector(std::move(prov)), "pk", context) {}
     bool IsSingleType() const final { return true; }
 
     std::optional<int64_t> ScriptSize() const override {
@@ -1179,7 +1190,7 @@ public:
 
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<PKDescriptor>(m_pubkey_args.at(0)->Clone());
+        return std::make_unique<PKDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
 };
 
@@ -1193,7 +1204,7 @@ protected:
         return Vector(GetScriptForDestination(PKHash(id)));
     }
 public:
-    PKHDescriptor(std::unique_ptr<PubkeyProvider> prov) : DescriptorImpl(Vector(std::move(prov)), "pkh") {}
+    PKHDescriptor(std::unique_ptr<PubkeyProvider> prov, const ParseScriptContext& context) : DescriptorImpl(Vector(std::move(prov)), "pkh", context) {}
     std::optional<OutputType> GetOutputType() const override { return OutputType::LEGACY; }
     bool IsSingleType() const final { return true; }
 
@@ -1212,7 +1223,7 @@ public:
 
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<PKHDescriptor>(m_pubkey_args.at(0)->Clone());
+        return std::make_unique<PKHDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
 };
 
@@ -1226,7 +1237,7 @@ protected:
         return Vector(GetScriptForDestination(WitnessV0KeyHash(id)));
     }
 public:
-    WPKHDescriptor(std::unique_ptr<PubkeyProvider> prov) : DescriptorImpl(Vector(std::move(prov)), "wpkh") {}
+    WPKHDescriptor(std::unique_ptr<PubkeyProvider> prov, const ParseScriptContext& context) : DescriptorImpl(Vector(std::move(prov)), "wpkh", context) {}
     std::optional<OutputType> GetOutputType() const override { return OutputType::BECH32; }
     bool IsSingleType() const final { return true; }
 
@@ -1245,7 +1256,7 @@ public:
 
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<WPKHDescriptor>(m_pubkey_args.at(0)->Clone());
+        return std::make_unique<WPKHDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
 };
 
@@ -1268,11 +1279,11 @@ protected:
         return ret;
     }
 public:
-    ComboDescriptor(std::unique_ptr<PubkeyProvider> prov) : DescriptorImpl(Vector(std::move(prov)), "combo") {}
+    ComboDescriptor(std::unique_ptr<PubkeyProvider> prov, const ParseScriptContext& context) : DescriptorImpl(Vector(std::move(prov)), "combo", context) {}
     bool IsSingleType() const final { return false; }
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<ComboDescriptor>(m_pubkey_args.at(0)->Clone());
+        return std::make_unique<ComboDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
 };
 
@@ -1292,7 +1303,7 @@ protected:
         return Vector(GetScriptForMultisig(m_threshold, keys));
     }
 public:
-    MultisigDescriptor(int threshold, std::vector<std::unique_ptr<PubkeyProvider>> providers, bool sorted = false) : DescriptorImpl(std::move(providers), sorted ? "sortedmulti" : "multi"), m_threshold(threshold), m_sorted(sorted) {}
+    MultisigDescriptor(int threshold, std::vector<std::unique_ptr<PubkeyProvider>> providers, const ParseScriptContext& context, bool sorted = false) : DescriptorImpl(std::move(providers), sorted ? "sortedmulti" : "multi", context), m_threshold(threshold), m_sorted(sorted) {}
     bool IsSingleType() const final { return true; }
 
     std::optional<int64_t> ScriptSize() const override {
@@ -1318,7 +1329,7 @@ public:
         std::vector<std::unique_ptr<PubkeyProvider>> providers;
         providers.reserve(m_pubkey_args.size());
         std::transform(m_pubkey_args.begin(), m_pubkey_args.end(), std::back_inserter(providers), [](const std::unique_ptr<PubkeyProvider>& p) { return p->Clone(); });
-        return std::make_unique<MultisigDescriptor>(m_threshold, std::move(providers), m_sorted);
+        return std::make_unique<MultisigDescriptor>(m_threshold, std::move(providers), m_context, m_sorted);
     }
 };
 
@@ -1343,7 +1354,7 @@ protected:
         return Vector(std::move(ret));
     }
 public:
-    MultiADescriptor(int threshold, std::vector<std::unique_ptr<PubkeyProvider>> providers, bool sorted = false) : DescriptorImpl(std::move(providers), sorted ? "sortedmulti_a" : "multi_a"), m_threshold(threshold), m_sorted(sorted) {}
+    MultiADescriptor(int threshold, std::vector<std::unique_ptr<PubkeyProvider>> providers, const ParseScriptContext& context, bool sorted = false) : DescriptorImpl(std::move(providers), sorted ? "sortedmulti_a" : "multi_a", context), m_threshold(threshold), m_sorted(sorted) {}
     bool IsSingleType() const final { return true; }
 
     std::optional<int64_t> ScriptSize() const override {
@@ -1364,7 +1375,7 @@ public:
         for (const auto& arg : m_pubkey_args) {
             providers.push_back(arg->Clone());
         }
-        return std::make_unique<MultiADescriptor>(m_threshold, std::move(providers), m_sorted);
+        return std::make_unique<MultiADescriptor>(m_threshold, std::move(providers), m_context, m_sorted);
     }
 };
 
@@ -1382,7 +1393,7 @@ protected:
     bool IsSegwit() const { return m_subdescriptor_args[0]->GetOutputType() == OutputType::BECH32; }
 
 public:
-    SHDescriptor(std::unique_ptr<DescriptorImpl> desc) : DescriptorImpl({}, std::move(desc), "sh") {}
+    SHDescriptor(std::unique_ptr<DescriptorImpl> desc, const ParseScriptContext& context) : DescriptorImpl({}, std::move(desc), "sh", context) {}
 
     std::optional<OutputType> GetOutputType() const override
     {
@@ -1414,7 +1425,7 @@ public:
 
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<SHDescriptor>(m_subdescriptor_args.at(0)->Clone());
+        return std::make_unique<SHDescriptor>(m_subdescriptor_args.at(0)->Clone(), m_context);
     }
 };
 
@@ -1429,7 +1440,7 @@ protected:
         return ret;
     }
 public:
-    WSHDescriptor(std::unique_ptr<DescriptorImpl> desc) : DescriptorImpl({}, std::move(desc), "wsh") {}
+    WSHDescriptor(std::unique_ptr<DescriptorImpl> desc, const ParseScriptContext& context) : DescriptorImpl({}, std::move(desc), "wsh", context) {}
     std::optional<OutputType> GetOutputType() const override { return OutputType::BECH32; }
     bool IsSingleType() const final { return true; }
 
@@ -1455,7 +1466,7 @@ public:
 
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<WSHDescriptor>(m_subdescriptor_args.at(0)->Clone());
+        return std::make_unique<WSHDescriptor>(m_subdescriptor_args.at(0)->Clone(), m_context);
     }
 };
 
@@ -1516,8 +1527,8 @@ protected:
         return any_success;
     }
 public:
-    TRDescriptor(std::unique_ptr<PubkeyProvider> internal_key, std::vector<std::unique_ptr<DescriptorImpl>> descs, std::vector<int> depths) :
-        DescriptorImpl(Vector(std::move(internal_key)), std::move(descs), "tr"), m_depths(std::move(depths))
+    TRDescriptor(std::unique_ptr<PubkeyProvider> internal_key, std::vector<std::unique_ptr<DescriptorImpl>> descs, std::vector<int> depths, const ParseScriptContext& context) :
+        DescriptorImpl(Vector(std::move(internal_key)), std::move(descs), "tr", context), m_depths(std::move(depths))
     {
         assert(m_subdescriptor_args.size() == m_depths.size());
     }
@@ -1541,7 +1552,7 @@ public:
         std::vector<std::unique_ptr<DescriptorImpl>> subdescs;
         subdescs.reserve(m_subdescriptor_args.size());
         std::transform(m_subdescriptor_args.begin(), m_subdescriptor_args.end(), std::back_inserter(subdescs), [](const std::unique_ptr<DescriptorImpl>& d) { return d->Clone(); });
-        return std::make_unique<TRDescriptor>(m_pubkey_args.at(0)->Clone(), std::move(subdescs), m_depths);
+        return std::make_unique<TRDescriptor>(m_pubkey_args.at(0)->Clone(), std::move(subdescs), m_depths, m_context);
     }
 };
 
@@ -1656,8 +1667,8 @@ protected:
     }
 
 public:
-    MiniscriptDescriptor(std::vector<std::unique_ptr<PubkeyProvider>> providers, miniscript::Node<uint32_t>&& node)
-        : DescriptorImpl(std::move(providers), "?"), m_node(std::move(node))
+    MiniscriptDescriptor(std::vector<std::unique_ptr<PubkeyProvider>> providers, miniscript::Node<uint32_t>&& node, const ParseScriptContext& context)
+        : DescriptorImpl(std::move(providers), "?", context), m_node(std::move(node))
     {
         // Traverse miniscript tree for unsafe use of older()
         miniscript::ForEachNode(m_node, [&](const miniscript::Node<uint32_t>& node) {
@@ -1713,7 +1724,7 @@ public:
         for (const auto& arg : m_pubkey_args) {
             providers.push_back(arg->Clone());
         }
-        return std::make_unique<MiniscriptDescriptor>(std::move(providers), m_node.Clone());
+        return std::make_unique<MiniscriptDescriptor>(std::move(providers), m_node.Clone(), m_context);
     }
 };
 
@@ -1730,7 +1741,7 @@ protected:
         return Vector(GetScriptForDestination(output));
     }
 public:
-    RawTRDescriptor(std::unique_ptr<PubkeyProvider> output_key) : DescriptorImpl(Vector(std::move(output_key)), "rawtr") {}
+    RawTRDescriptor(std::unique_ptr<PubkeyProvider> output_key, const ParseScriptContext& context) : DescriptorImpl(Vector(std::move(output_key)), "rawtr", context) {}
     std::optional<OutputType> GetOutputType() const override { return OutputType::BECH32M; }
     bool IsSingleType() const final { return true; }
 
@@ -1748,7 +1759,7 @@ public:
 
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<RawTRDescriptor>(m_pubkey_args.at(0)->Clone());
+        return std::make_unique<RawTRDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
 };
 
@@ -1758,13 +1769,13 @@ class UnusedDescriptor final : public DescriptorImpl
 protected:
     std::vector<CScript> MakeScripts(const std::vector<CPubKey>& keys, std::span<const CScript> scripts, FlatSigningProvider& out) const override { return {}; }
 public:
-    UnusedDescriptor(std::unique_ptr<PubkeyProvider> prov) : DescriptorImpl(Vector(std::move(prov)), "unused") {}
+    UnusedDescriptor(std::unique_ptr<PubkeyProvider> prov, const ParseScriptContext& context) : DescriptorImpl(Vector(std::move(prov)), "unused", context) {}
     bool IsSingleType() const final { return true; }
     bool HasScripts() const override { return false; }
 
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<UnusedDescriptor>(m_pubkey_args.at(0)->Clone());
+        return std::make_unique<UnusedDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
 };
 
@@ -1772,15 +1783,6 @@ public:
 ////////////////////////////////////////////////////////////////////////////
 // Parser                                                                 //
 ////////////////////////////////////////////////////////////////////////////
-
-enum class ParseScriptContext {
-    TOP,     //!< Top-level context (script goes directly in scriptPubKey)
-    P2SH,    //!< Inside sh() (script becomes P2SH redeemScript)
-    P2WPKH,  //!< Inside wpkh() (no script, pubkey only)
-    P2WSH,   //!< Inside wsh() (script becomes v0 witness script)
-    P2TR,    //!< Inside tr() (either internal key, or BIP342 script leaf)
-    MUSIG,   //!< Inside musig() (implies P2TR, cannot have nested musig())
-};
 
 /**
  * Parse a key path, being passed a split list of elements (the first element is ignored because it is always the key).
@@ -2318,7 +2320,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             return {};
         }
         for (auto& pubkey : pubkeys) {
-            ret.emplace_back(std::make_unique<PKDescriptor>(std::move(pubkey)));
+            ret.emplace_back(std::make_unique<PKDescriptor>(std::move(pubkey), ctx));
         }
         return ret;
     }
@@ -2329,7 +2331,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             return {};
         }
         for (auto& pubkey : pubkeys) {
-            ret.emplace_back(std::make_unique<PKHDescriptor>(std::move(pubkey)));
+            ret.emplace_back(std::make_unique<PKHDescriptor>(std::move(pubkey), ctx));
         }
         return ret;
     }
@@ -2340,7 +2342,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             return {};
         }
         for (auto& pubkey : pubkeys) {
-            ret.emplace_back(std::make_unique<ComboDescriptor>(std::move(pubkey)));
+            ret.emplace_back(std::make_unique<ComboDescriptor>(std::move(pubkey), ctx));
         }
         return ret;
     } else if (Func("combo", expr)) {
@@ -2428,9 +2430,9 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                 pubs.emplace_back(std::move(pub.at(i)));
             }
             if (multi || sortedmulti) {
-                ret.emplace_back(std::make_unique<MultisigDescriptor>(thres, std::move(pubs), sortedmulti));
+                ret.emplace_back(std::make_unique<MultisigDescriptor>(thres, std::move(pubs), ctx, sortedmulti));
             } else {
-                ret.emplace_back(std::make_unique<MultiADescriptor>(thres, std::move(pubs), sortedmulti_a));
+                ret.emplace_back(std::make_unique<MultiADescriptor>(thres, std::move(pubs), ctx, sortedmulti_a));
             }
         }
         return ret;
@@ -2448,7 +2450,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             return {};
         }
         for (auto& pubkey : pubkeys) {
-            ret.emplace_back(std::make_unique<WPKHDescriptor>(std::move(pubkey)));
+            ret.emplace_back(std::make_unique<WPKHDescriptor>(std::move(pubkey), ctx));
         }
         return ret;
     } else if (Func("wpkh", expr)) {
@@ -2461,7 +2463,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
         std::vector<std::unique_ptr<DescriptorImpl>> ret;
         ret.reserve(descs.size());
         for (auto& desc : descs) {
-            ret.push_back(std::make_unique<SHDescriptor>(std::move(desc)));
+            ret.push_back(std::make_unique<SHDescriptor>(std::move(desc), ctx));
         }
         return ret;
     } else if (Func("sh", expr)) {
@@ -2472,7 +2474,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
         auto descs = ParseScript(key_exp_index, expr, ParseScriptContext::P2WSH, out, error);
         if (descs.empty() || expr.size()) return {};
         for (auto& desc : descs) {
-            ret.emplace_back(std::make_unique<WSHDescriptor>(std::move(desc)));
+            ret.emplace_back(std::make_unique<WSHDescriptor>(std::move(desc), ctx));
         }
         return ret;
     } else if (Func("wsh", expr)) {
@@ -2485,7 +2487,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             error = "Address is not valid";
             return {};
         }
-        ret.emplace_back(std::make_unique<AddressDescriptor>(std::move(dest)));
+        ret.emplace_back(std::make_unique<AddressDescriptor>(std::move(dest), ctx));
         return ret;
     } else if (Func("addr", expr)) {
         error = "Can only have addr() at top level";
@@ -2582,7 +2584,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             for (auto& subs : subscripts) {
                 this_subs.emplace_back(std::move(subs.at(i)));
             }
-            ret.emplace_back(std::make_unique<TRDescriptor>(std::move(internal_keys.at(i)), std::move(this_subs), depths));
+            ret.emplace_back(std::make_unique<TRDescriptor>(std::move(internal_keys.at(i)), std::move(this_subs), depths, ctx));
         }
         return ret;
 
@@ -2603,7 +2605,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             return {};
         }
         for (auto& pubkey : output_keys) {
-            ret.emplace_back(std::make_unique<RawTRDescriptor>(std::move(pubkey)));
+            ret.emplace_back(std::make_unique<RawTRDescriptor>(std::move(pubkey), ctx));
         }
         return ret;
     } else if (Func("rawtr", expr)) {
@@ -2624,7 +2626,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                 error = "unused(): key cannot be ranged";
                 return {};
             }
-            ret.emplace_back(std::make_unique<UnusedDescriptor>(std::move(pubkey)));
+            ret.emplace_back(std::make_unique<UnusedDescriptor>(std::move(pubkey), ctx));
         }
         return ret;
     } else if (Func("unused", expr)) {
@@ -2638,7 +2640,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
             return {};
         }
         auto bytes = ParseHex(str);
-        ret.emplace_back(std::make_unique<RawDescriptor>(CScript(bytes.begin(), bytes.end())));
+        ret.emplace_back(std::make_unique<RawDescriptor>(CScript(bytes.begin(), bytes.end()), ctx));
         return ret;
     } else if (Func("raw", expr)) {
         error = "Can only have raw() at top level";
@@ -2712,7 +2714,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
                 for (auto& pub : parser.m_keys) {
                     pubs.emplace_back(std::move(pub.at(i)));
                 }
-                ret.emplace_back(std::make_unique<MiniscriptDescriptor>(std::move(pubs), node->Clone()));
+                ret.emplace_back(std::make_unique<MiniscriptDescriptor>(std::move(pubs), node->Clone(), ctx));
             }
             return ret;
         }
@@ -2728,7 +2730,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
     return {};
 }
 
-std::unique_ptr<DescriptorImpl> InferMultiA(const CScript& script, const SigningProvider& provider)
+std::unique_ptr<DescriptorImpl> InferMultiA(const CScript& script, const SigningProvider& provider, const ParseScriptContext& ctx)
 {
     auto match = MatchMultiA(script);
     if (!match) return {};
@@ -2740,14 +2742,14 @@ std::unique_ptr<DescriptorImpl> InferMultiA(const CScript& script, const Signing
         if (!key) return {};
         keys.push_back(std::move(key));
     }
-    return std::make_unique<MultiADescriptor>(match->first, std::move(keys));
+    return std::make_unique<MultiADescriptor>(match->first, std::move(keys), ctx);
 }
 
 // NOLINTNEXTLINE(misc-no-recursion)
 std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptContext ctx, const SigningProvider& provider)
 {
     if (ctx == ParseScriptContext::P2TR) {
-        auto ret = InferMultiA(script, provider);
+        auto ret = InferMultiA(script, provider, ctx);
         if (ret) return ret;
     }
 
@@ -2757,7 +2759,7 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
     if (txntype == TxoutType::PUBKEY && (ctx == ParseScriptContext::TOP || ctx == ParseScriptContext::P2SH || ctx == ParseScriptContext::P2WSH)) {
         CPubKey pubkey(data[0]);
         if (auto pubkey_provider = InferPubkey(pubkey, ctx, provider)) {
-            return std::make_unique<PKDescriptor>(std::move(pubkey_provider));
+            return std::make_unique<PKDescriptor>(std::move(pubkey_provider), ctx);
         }
     }
     if (txntype == TxoutType::PUBKEYHASH && (ctx == ParseScriptContext::TOP || ctx == ParseScriptContext::P2SH || ctx == ParseScriptContext::P2WSH)) {
@@ -2766,7 +2768,7 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
         CPubKey pubkey;
         if (provider.GetPubKey(keyid, pubkey)) {
             if (auto pubkey_provider = InferPubkey(pubkey, ctx, provider)) {
-                return std::make_unique<PKHDescriptor>(std::move(pubkey_provider));
+                return std::make_unique<PKHDescriptor>(std::move(pubkey_provider), ctx);
             }
         }
     }
@@ -2776,7 +2778,7 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
         CPubKey pubkey;
         if (provider.GetPubKey(keyid, pubkey)) {
             if (auto pubkey_provider = InferPubkey(pubkey, ParseScriptContext::P2WPKH, provider)) {
-                return std::make_unique<WPKHDescriptor>(std::move(pubkey_provider));
+                return std::make_unique<WPKHDescriptor>(std::move(pubkey_provider), ctx);
             }
         }
     }
@@ -2792,7 +2794,7 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
                 break;
             }
         }
-        if (ok) return std::make_unique<MultisigDescriptor>((int)data[0][0], std::move(providers));
+        if (ok) return std::make_unique<MultisigDescriptor>((int)data[0][0], std::move(providers), ctx);
     }
     if (txntype == TxoutType::SCRIPTHASH && ctx == ParseScriptContext::TOP) {
         uint160 hash(data[0]);
@@ -2800,7 +2802,7 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
         CScript subscript;
         if (provider.GetCScript(scriptid, subscript)) {
             auto sub = InferScript(subscript, ParseScriptContext::P2SH, provider);
-            if (sub) return std::make_unique<SHDescriptor>(std::move(sub));
+            if (sub) return std::make_unique<SHDescriptor>(std::move(sub), ctx);
         }
     }
     if (txntype == TxoutType::WITNESS_V0_SCRIPTHASH && (ctx == ParseScriptContext::TOP || ctx == ParseScriptContext::P2SH)) {
@@ -2808,7 +2810,7 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
         CScript subscript;
         if (provider.GetCScript(scriptid, subscript)) {
             auto sub = InferScript(subscript, ParseScriptContext::P2WSH, provider);
-            if (sub) return std::make_unique<WSHDescriptor>(std::move(sub));
+            if (sub) return std::make_unique<WSHDescriptor>(std::move(sub), ctx);
         }
     }
     if (txntype == TxoutType::WITNESS_V1_TAPROOT && ctx == ParseScriptContext::TOP) {
@@ -2840,7 +2842,7 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
                 }
                 if (ok) {
                     auto key = InferXOnlyPubkey(tap.internal_key, provider);
-                    return std::make_unique<TRDescriptor>(std::move(key), std::move(subscripts), std::move(depths));
+                    return std::make_unique<TRDescriptor>(std::move(key), std::move(subscripts), std::move(depths), ctx);
                 }
             }
         }
@@ -2848,7 +2850,7 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
         if (pubkey.IsFullyValid()) {
             auto key = InferXOnlyPubkey(pubkey, provider);
             if (key) {
-                return std::make_unique<RawTRDescriptor>(std::move(key));
+                return std::make_unique<RawTRDescriptor>(std::move(key), ctx);
             }
         }
     }
@@ -2864,7 +2866,7 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
             for (auto& key : parser.m_keys) {
                 keys.emplace_back(std::move(key.at(0)));
             }
-            return std::make_unique<MiniscriptDescriptor>(std::move(keys), std::move(*node));
+            return std::make_unique<MiniscriptDescriptor>(std::move(keys), std::move(*node), ctx);
         }
     }
 
@@ -2875,11 +2877,11 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
     CTxDestination dest;
     if (ExtractDestination(script, dest)) {
         if (GetScriptForDestination(dest) == script) {
-            return std::make_unique<AddressDescriptor>(std::move(dest));
+            return std::make_unique<AddressDescriptor>(std::move(dest), ctx);
         }
     }
 
-    return std::make_unique<RawDescriptor>(script);
+    return std::make_unique<RawDescriptor>(script, ctx);
 }
 
 
