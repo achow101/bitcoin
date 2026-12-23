@@ -958,8 +958,8 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const TxState& state, const 
         }
 
         wtx.nTimeReceived = GetTime();
-        wtx.nOrderPos = *pos;
-        wtxOrdered.insert(std::make_pair(wtx.nOrderPos, &wtx));
+        wtx.m_insert_order = *pos;
+        wtxOrdered.insert(std::make_pair(wtx.m_insert_order, &wtx));
         wtx.nTimeSmart = ComputeTimeSmart(wtx, rescanning_old_block);
         AddToSpends(wtx);
         SyncMalleatedTxMetadata(wtx);
@@ -1069,7 +1069,7 @@ bool CWallet::LoadToWallet(CWalletTx&& wtx_in)
     if (!ins.second) {
         return false;
     }
-    wtxOrdered.insert(std::make_pair(wtx.nOrderPos, &wtx));
+    wtxOrdered.insert(std::make_pair(wtx.m_insert_order, &wtx));
     AddToSpends(wtx);
     for (const CTxIn& txin : wtx.GetTx()->vin) {
         auto it = mapWallet.find(txin.prevout.hash);

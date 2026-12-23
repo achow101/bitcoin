@@ -877,7 +877,7 @@ DBErrors LegacyWallet::ReorderTransactions()
     for (TxItems::iterator it = txByTime.begin(); it != txByTime.end(); ++it)
     {
         CWalletTx *const pwtx = (*it).second;
-        int64_t& nOrderPos = pwtx->nOrderPos;
+        int64_t& nOrderPos = pwtx->m_insert_order;
 
         if (nOrderPos == -1)
         {
@@ -936,7 +936,7 @@ bool LegacyWallet::LoadToWallet(CWalletTx&& wtx_in)
     if (!ins.second) {
         return false;
     }
-    wtxOrdered.insert(std::make_pair(wtx.nOrderPos, &wtx));
+    wtxOrdered.insert(std::make_pair(wtx.m_insert_order, &wtx));
     return true;
 }
 

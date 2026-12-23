@@ -220,7 +220,7 @@ public:
     unsigned int nTimeSmart;
     // Cached value for whether the transaction spends any inputs known to the wallet
     mutable std::optional<bool> m_cached_from_me{std::nullopt};
-    int64_t nOrderPos; //!< position in ordered transaction list
+    int64_t m_insert_order; //!< The number of the transaction inserted into the wallet
 
     // Canonical position of this transaction, composed of the height of the block in the main chain
     // confirming this transaction, and the index of the transaction within that block.
@@ -291,7 +291,7 @@ public:
         if (m_replaces_txid) string_values["replaces_txid"] = m_replaces_txid->ToString();
         if (m_replaced_by_txid) string_values["replaced_by_txid"] = m_replaced_by_txid->ToString();
         string_values["fromaccount"] = "";
-        if (nOrderPos != -1) string_values["n"] = util::ToString(nOrderPos);
+        if (m_insert_order != -1) string_values["n"] = util::ToString(m_insert_order);
         if (nTimeSmart) string_values["timesmart"] = strprintf("%u", nTimeSmart);
 
         std::vector<std::pair<std::string, std::string>> msgs_reqs;
@@ -335,7 +335,7 @@ public:
         string_values.erase("fromaccount");
         string_values.erase("spent");
         for (const auto& [key, value] : string_values) {
-            if (key == "n") nOrderPos = LocaleIndependentAtoi<int64_t>(value);
+            if (key == "n") m_insert_order = LocaleIndependentAtoi<int64_t>(value);
             else if (key == "timesmart") nTimeSmart = LocaleIndependentAtoi<int64_t>(value);
             else if (key == "from") m_from = value;
             else if (key == "message") m_message = value;
@@ -418,7 +418,7 @@ private:
         nTimeSmart = 0;
         fChangeCached = false;
         nChangeCached = 0;
-        nOrderPos = -1;
+        m_insert_order = -1;
     }
 
     void Init()
@@ -439,7 +439,7 @@ private:
 struct WalletTxOrderComparator {
     bool operator()(const CWalletTx* a, const CWalletTx* b) const
     {
-        return a->nOrderPos < b->nOrderPos;
+        return a->m_insert_order < b->m_insert_order;
     }
 };
 

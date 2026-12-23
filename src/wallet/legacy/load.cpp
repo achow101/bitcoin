@@ -510,7 +510,7 @@ static DBErrors LoadTxRecords(LegacyWallet* pwallet, BerkeleyROBatch& batch, boo
                 result = std::max(result, DBErrors::NEED_RESCAN);
             }
 
-            if (wtx.nOrderPos == -1) {
+            if (wtx.m_insert_order == -1) {
                 any_unordered = true;
             }
 
