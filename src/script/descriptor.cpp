@@ -1150,32 +1150,25 @@ public:
     }
 };
 
-/** A parsed pk(P) descriptor. */
+/** A parsed pk(P) descriptor, top level, P2SH, and P2WSH only. Usage in P2TR is handled by MiniscriptDescriptor */
 class PKDescriptor final : public DescriptorImpl
 {
-private:
-    const bool m_xonly;
 protected:
     std::vector<CScript> MakeScripts(const std::vector<CPubKey>& keys, std::span<const CScript>, FlatSigningProvider&) const override
     {
-        if (m_xonly) {
-            CScript script = CScript() << ToByteVector(XOnlyPubKey(keys[0])) << OP_CHECKSIG;
-            return Vector(std::move(script));
-        } else {
-            return Vector(GetScriptForRawPubKey(keys[0]));
-        }
+        return Vector(GetScriptForRawPubKey(keys[0]));
     }
 public:
-    PKDescriptor(std::unique_ptr<PubkeyProvider> prov, bool xonly = false) : DescriptorImpl(Vector(std::move(prov)), "pk"), m_xonly(xonly) {}
+    PKDescriptor(std::unique_ptr<PubkeyProvider> prov) : DescriptorImpl(Vector(std::move(prov)), "pk") {}
     bool IsSingleType() const final { return true; }
 
     std::optional<int64_t> ScriptSize() const override {
-        return 1 + (m_xonly ? 32 : m_pubkey_args[0]->GetSize()) + 1;
+        return 1 + m_pubkey_args[0]->GetSize() + 1;
     }
 
     std::optional<int64_t> MaxSatSize(bool use_max_sig) const override {
         const auto ecdsa_sig_size = use_max_sig ? 72 : 71;
-        return 1 + (m_xonly ? 65 : ecdsa_sig_size);
+        return 1 + ecdsa_sig_size;
     }
 
     std::optional<int64_t> MaxSatisfactionWeight(bool use_max_sig) const override {
@@ -1186,7 +1179,7 @@ public:
 
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
-        return std::make_unique<PKDescriptor>(m_pubkey_args.at(0)->Clone(), m_xonly);
+        return std::make_unique<PKDescriptor>(m_pubkey_args.at(0)->Clone());
     }
 };
 
@@ -2318,14 +2311,14 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
     Assume(ctx == ParseScriptContext::TOP || ctx == ParseScriptContext::P2SH || ctx == ParseScriptContext::P2WSH || ctx == ParseScriptContext::P2TR);
     std::vector<std::unique_ptr<DescriptorImpl>> ret;
     auto expr = Expr(sp);
-    if (Func("pk", expr)) {
+    if ((ctx == ParseScriptContext::TOP || ctx == ParseScriptContext::P2SH || ctx == ParseScriptContext::P2WSH) && Func("pk", expr)) {
         auto pubkeys = ParsePubkey(key_exp_index, expr, ctx, out, error);
         if (pubkeys.empty()) {
             error = strprintf("pk(): %s", error);
             return {};
         }
         for (auto& pubkey : pubkeys) {
-            ret.emplace_back(std::make_unique<PKDescriptor>(std::move(pubkey), ctx == ParseScriptContext::P2TR));
+            ret.emplace_back(std::make_unique<PKDescriptor>(std::move(pubkey)));
         }
         return ret;
     }
@@ -2753,11 +2746,6 @@ std::unique_ptr<DescriptorImpl> InferMultiA(const CScript& script, const Signing
 // NOLINTNEXTLINE(misc-no-recursion)
 std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptContext ctx, const SigningProvider& provider)
 {
-    if (ctx == ParseScriptContext::P2TR && script.size() == 34 && script[0] == 32 && script[33] == OP_CHECKSIG) {
-        XOnlyPubKey key{std::span{script}.subspan(1, 32)};
-        return std::make_unique<PKDescriptor>(InferXOnlyPubkey(key, provider), true);
-    }
-
     if (ctx == ParseScriptContext::P2TR) {
         auto ret = InferMultiA(script, provider);
         if (ret) return ret;
