@@ -24,6 +24,7 @@
 class CScript;
 class SigningProvider;
 struct FlatSigningProvider;
+struct SignatureData;
 
 using ExtPubKeyMap = std::unordered_map<uint32_t, CExtPubKey>;
 
@@ -298,6 +299,16 @@ struct Descriptor {
 
     /** Get the number of key expressions in this descriptor. Used only for tests */
     virtual size_t GetKeyCount() const = 0;
+
+    /** Produce the scriptSig and witness stack for this descriptor
+     *
+     * @param script The top level output, redeem, witness, or leaf script to create the scriptSig and witness stack for
+     * @param pos The position at which `script` is produced, see Expand()
+     * @param sigdata A SignatureData object containing signatures and other witness data to be inserted
+     * @param provider A SigningProvider possibly containing relevant private keys for computing `script`
+     * @param read_cache A DescriptorCache containing possibly relevant cached items for computing `script`
+     */
+    virtual std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const = 0;
 };
 
 /** Validate the numeric bounds of a descriptor key-expression range

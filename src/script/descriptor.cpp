@@ -20,6 +20,7 @@
 #include <script/miniscript.h>
 #include <script/parsing.h>
 #include <script/script.h>
+#include <script/sign.h>
 #include <script/signingprovider.h>
 #include <script/solver.h>
 #include <serialize.h>
@@ -1131,6 +1132,8 @@ public:
     {
         return std::make_unique<AddressDescriptor>(m_destination, m_context);
     }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override { return std::nullopt; }
 };
 
 /** A parsed raw(H) descriptor. */
@@ -1159,6 +1162,8 @@ public:
     {
         return std::make_unique<RawDescriptor>(m_script, m_context);
     }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override { return std::nullopt; }
 };
 
 /** A parsed pk(P) descriptor, top level, and P2SH only. Usage in P2WSH and P2TR is handled by MiniscriptDescriptor */
@@ -1191,6 +1196,24 @@ public:
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
         return std::make_unique<PKDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
+    }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
+        FlatSigningProvider keys_out;
+        std::vector<CScript> scripts;
+        if (!Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 1);
+        Assert(keys_out.pubkeys.size() == 1);
+        if (scripts.at(0) != script) return std::nullopt;
+        CPubKey pub = keys_out.pubkeys.begin()->second;
+        const auto& sig = sigdata.signatures.find(pub.GetID());
+        if (sig == sigdata.signatures.end()) return std::nullopt;
+        return std::make_pair(CScript() << sig->second.second, std::vector<std::vector<unsigned char>>());
     }
 };
 
@@ -1225,6 +1248,24 @@ public:
     {
         return std::make_unique<PKHDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
+        FlatSigningProvider keys_out;
+        std::vector<CScript> scripts;
+        if (!Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 1);
+        Assert(keys_out.pubkeys.size() == 1);
+        if (scripts.at(0) != script) return std::nullopt;
+        CPubKey pub = keys_out.pubkeys.begin()->second;
+        const auto& sig = sigdata.signatures.find(pub.GetID());
+        if (sig == sigdata.signatures.end()) return std::nullopt;
+        return std::make_pair(CScript() << sig->second.second << pub, std::vector<std::vector<unsigned char>>());
+    }
 };
 
 /** A parsed wpkh(P) descriptor. */
@@ -1258,6 +1299,27 @@ public:
     {
         return std::make_unique<WPKHDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
+        FlatSigningProvider keys_out;
+        std::vector<CScript> scripts;
+        if (!Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 1);
+        Assert(keys_out.pubkeys.size() == 1);
+        if (scripts.at(0) != script) return std::nullopt;
+        CPubKey pub = keys_out.pubkeys.begin()->second;
+        const auto& sig = sigdata.signatures.find(pub.GetID());
+        if (sig == sigdata.signatures.end()) return std::nullopt;
+        std::vector<std::vector<unsigned char>> stack;
+        stack.push_back(sig->second.second);
+        stack.emplace_back(pub.begin(), pub.end());
+        return std::make_pair(CScript(), stack);
+    }
 };
 
 /** A parsed combo(P) descriptor. */
@@ -1285,9 +1347,44 @@ public:
     {
         return std::make_unique<ComboDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
+        FlatSigningProvider keys_out;
+        std::vector<CScript> scripts;
+        if (!Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 3);
+        Assert(keys_out.pubkeys.size() == 1);
+        CPubKey pub = keys_out.pubkeys.begin()->second;
+        const auto& sig = sigdata.signatures.find(pub.GetID());
+        if (sig == sigdata.signatures.end()) return std::nullopt;
+        for (size_t i = 0; i < scripts.size(); ++i) {
+            if (scripts.at(i) == script) {
+                if (i == 0) {
+                    // 0th script is always P2PK
+                    return std::make_pair(CScript() << sig->second.second, std::vector<std::vector<unsigned char>>());
+                } else if (i == 1) {
+                    // 1st script is always P2PKH
+                    return std::make_pair(CScript() << sig->second.second << pub, std::vector<std::vector<unsigned char>>());
+                } else if (i == 2) {
+                    // 2nd script is always P2SH-P2WPKH
+                    std::vector<std::vector<unsigned char>> stack;
+                    stack.push_back(sig->second.second);
+                    stack.emplace_back(pub.begin(), pub.end());
+                    return std::make_pair(CScript() << std::span{script.begin(), script.end()}, stack);
+                }
+                AssertUnreachable();
+            }
+        }
+        return std::nullopt;
+    }
 };
 
-/** A parsed multi(...) or sortedmulti(...) descriptor */
+/** A parsed multi(...) or sortedmulti(...) descriptor as a redeem script or witness script directly. Note that multi() within a Miniscript is separate. */
 class MultisigDescriptor final : public DescriptorImpl
 {
     const int m_threshold;
@@ -1331,9 +1428,49 @@ public:
         std::transform(m_pubkey_args.begin(), m_pubkey_args.end(), std::back_inserter(providers), [](const std::unique_ptr<PubkeyProvider>& p) { return p->Clone(); });
         return std::make_unique<MultisigDescriptor>(m_threshold, std::move(providers), m_context, m_sorted);
     }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
+        if (sigdata.signatures.size() < static_cast<size_t>(m_threshold)) return std::nullopt;
+        FlatSigningProvider keys_out;
+        std::vector<CScript> scripts;
+        if (!Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 1);
+        std::vector<CPubKey> pubs;
+        for (const auto& pubprov : m_pubkey_args) {
+            std::optional<CPubKey> pub = pubprov->GetPubKey(pos, provider, keys_out, read_cache);
+            if (!pub) return std::nullopt;
+            pubs.emplace_back(*pub);
+        }
+        if (m_sorted) {
+            std::sort(pubs.begin(), pubs.end());
+        }
+        std::vector<std::vector<unsigned char>> stack;
+        stack.emplace_back(); // CHECKMULTISIG dummy
+        for (const CPubKey& pub : pubs) {
+            if (stack.size() - 1 == static_cast<size_t>(m_threshold)) break;
+            const auto& sig = sigdata.signatures.find(pub.GetID());
+            if (sig == sigdata.signatures.end()) continue;
+            stack.emplace_back(sig->second.second);
+        }
+
+        if (m_context == ParseScriptContext::P2WSH) {
+            return std::make_pair(CScript(), stack);
+        } else {
+            CScript s;
+            for (const auto& item : stack) {
+                s << item;
+            }
+            return std::make_pair(s, std::vector<std::vector<unsigned char>>());
+        }
+    }
 };
 
-/** A parsed (sorted)multi_a(...) descriptor. Always uses x-only pubkeys. */
+/** A parsed (sorted)multi_a(...) descriptor as a direct leaf script. Note that multi_a() in a Miniscript is handled separately. Always uses x-only pubkeys. */
 class MultiADescriptor final : public DescriptorImpl
 {
     const int m_threshold;
@@ -1376,6 +1513,40 @@ public:
             providers.push_back(arg->Clone());
         }
         return std::make_unique<MultiADescriptor>(m_threshold, std::move(providers), m_context, m_sorted);
+    }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
+        if (sigdata.signatures.size() < static_cast<size_t>(m_threshold)) return std::nullopt;
+        FlatSigningProvider keys_out;
+        std::vector<CScript> scripts;
+        if (!Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 1);
+        std::vector<CPubKey> pubs;
+        for (const auto& pubprov : m_pubkey_args) {
+            std::optional<CPubKey> pub = pubprov->GetPubKey(pos, provider, keys_out, read_cache);
+            if (!pub) return std::nullopt;
+            pubs.emplace_back(*pub);
+        }
+        if (m_sorted) {
+            std::sort(pubs.begin(), pubs.end());
+        }
+        std::vector<std::vector<unsigned char>> stack;
+        for (const CPubKey& pub : pubs) {
+            if (stack.size() - 1 == static_cast<size_t>(m_threshold)) {
+                stack.emplace_back();
+                continue;
+            }
+            const auto& sig = sigdata.signatures.find(pub.GetID());
+            if (sig == sigdata.signatures.end()) stack.emplace_back();
+            stack.emplace_back(sig->second.second);
+        }
+
+        return std::make_pair(CScript(), stack);
     }
 };
 
@@ -1427,6 +1598,33 @@ public:
     {
         return std::make_unique<SHDescriptor>(m_subdescriptor_args.at(0)->Clone(), m_context);
     }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
+        FlatSigningProvider keys_out;
+        std::vector<CScript> scripts;
+        if (!Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 1);
+        if (scripts.at(0) != script) return std::nullopt;
+
+        scripts.clear();
+        if (!m_subdescriptor_args.at(0)->Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !m_subdescriptor_args.at(0)->ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 1);
+
+        auto sub_witness = m_subdescriptor_args.at(0)->MakeWitness(scripts.at(0), pos, sigdata, provider, read_cache);
+        if (!sub_witness) return std::nullopt;
+        auto& [input_script, witness_stack] = *sub_witness;
+        input_script << std::span(scripts.at(0).begin(), scripts.at(0).end());
+        return std::make_pair(input_script, witness_stack);
+    }
 };
 
 /** A parsed wsh(...) descriptor. */
@@ -1467,6 +1665,27 @@ public:
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
         return std::make_unique<WSHDescriptor>(m_subdescriptor_args.at(0)->Clone(), m_context);
+    }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
+        FlatSigningProvider keys_out;
+        std::vector<CScript> scripts;
+        if (!Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 1);
+        Assert(keys_out.scripts.size() == 1);
+        if (scripts.at(0) != script) return std::nullopt;
+
+        const CScript& witness_script = keys_out.scripts.begin()->second;
+        auto sub_witness = m_subdescriptor_args.at(0)->MakeWitness(witness_script, pos, sigdata, provider, read_cache);
+        if (!sub_witness) return std::nullopt;
+        auto& [input_script, witness_stack] = *sub_witness;
+        witness_stack.emplace_back(witness_script.begin(), witness_script.end());
+        return std::make_pair(input_script, witness_stack);
     }
 };
 
@@ -1553,6 +1772,10 @@ public:
         subdescs.reserve(m_subdescriptor_args.size());
         std::transform(m_subdescriptor_args.begin(), m_subdescriptor_args.end(), std::back_inserter(subdescs), [](const std::unique_ptr<DescriptorImpl>& d) { return d->Clone(); });
         return std::make_unique<TRDescriptor>(m_pubkey_args.at(0)->Clone(), std::move(subdescs), m_depths, m_context);
+    }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
     }
 };
 
@@ -1726,6 +1949,19 @@ public:
         }
         return std::make_unique<MiniscriptDescriptor>(std::move(providers), m_node.Clone(), m_context);
     }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
+        FlatSigningProvider keys_out;
+        std::vector<CScript> scripts;
+        if (!Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 1);
+        if (scripts.at(0) != script) return std::nullopt;
+    }
 };
 
 /** A parsed rawtr(...) descriptor. */
@@ -1761,6 +1997,23 @@ public:
     {
         return std::make_unique<RawTRDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override
+    {
+        if (sigdata.taproot_key_path_sig.empty()) return std::nullopt;
+        FlatSigningProvider keys_out;
+        std::vector<CScript> scripts;
+        if (!Expand(pos, provider, scripts, keys_out)) {
+            if (read_cache && !ExpandFromCache(pos, *read_cache, scripts, keys_out)) {
+                return std::nullopt;
+            }
+        }
+        Assert(scripts.size() == 1);
+        if (scripts.at(0) != script) return std::nullopt;
+        std::vector<std::vector<unsigned char>> stack;
+        stack.push_back(sigdata.taproot_key_path_sig)
+        return std::make_pair(CScript(), stack);
+    }
 };
 
 /** A parsed unused(KEY) descriptor */
@@ -1777,6 +2030,8 @@ public:
     {
         return std::make_unique<UnusedDescriptor>(m_pubkey_args.at(0)->Clone(), m_context);
     }
+
+    std::optional<std::pair<CScript, std::vector<std::vector<unsigned char>>>> MakeWitness(const CScript& script, int pos, const SignatureData& sigdata, const SigningProvider& provider, const DescriptorCache* read_cache = nullptr) const override { return std::nullopt; }
 };
 
 
